@@ -1419,6 +1419,12 @@ figure.split__aside { padding-top: 0; border: 0; margin: 0; }
 .af-wrap { max-width: 52rem; }
 .af-nojs { font-style: italic; color: var(--rubric); }
 .af-lede { font-style: italic; color: var(--rubric); max-width: 62ch; }
+/* Shared computers: the warning and the Clear my answers button. */
+.af-clear { display: flex; flex-wrap: wrap; align-items: center; gap: 0.8rem 1.4rem; margin-top: 1.2rem; }
+.af-clear__note { margin: 0; font-size: var(--step--1); line-height: 1.5; max-width: 44ch; }
+.af-clear .af-add { margin-top: 0; }
+.af-clear__confirm { display: flex; flex-wrap: wrap; gap: 0.8rem; }
+.af-clear [hidden] { display: none; }
 .af-set { border: 0; margin: 2.75rem 0 0; padding: 1.1rem 0 0; min-width: 0; border-top: 2px solid var(--harbour); }
 .af-set legend { float: left; width: 100%; padding: 0; margin-bottom: 1.25rem; font-family: var(--sans); font-weight: 600; font-size: var(--step-1); line-height: 1.25; color: var(--heading); }
 .af-set legend + * { clear: both; }

@@ -60,6 +60,7 @@
 
   var docs = {};           // uploaded File per document slot, keyed by data-doc
   var attempted = false;   // show inline errors live once a send was attempted
+  var AID_FIELD = /^aid/;  // these are never saved on the device
   var draft = loadDraft();
   var ref = draft.ref || newRef();
   var paidOrderId = draft.paidOrderId || null;  // payment taken, application not yet delivered
@@ -105,34 +106,50 @@
 
   /* ── Draft (this device only; files are never stored) ────────────────────── */
 
-  // A draft is kept for 7 days after it was last changed, so answers (and any
-  // financial aid figures) don't sit on a shared computer indefinitely. A
-  // payment already taken survives expiry, so nobody is asked to pay twice.
+  // A draft is kept for 7 days after it was last changed. The financial aid
+  // section is never kept: its fields are the ones named "aid…". A payment
+  // already taken survives expiry and clearing, so nobody is asked to pay twice.
+  function storeDraft(d) {
+    try {
+      if (d) localStorage.setItem(CONFIG.DRAFT_KEY, JSON.stringify(d));
+      else localStorage.removeItem(CONFIG.DRAFT_KEY);
+    } catch (e) { /* storage unavailable */ }
+  }
+  function paymentOnly(d) {
+    return d.paidOrderId ? { ref: d.ref, paidOrderId: d.paidOrderId, paidFee: d.paidFee, savedAt: Date.now() } : null;
+  }
   function loadDraft() {
     var DRAFT_DAYS = 7, d;
     try { d = JSON.parse(localStorage.getItem(CONFIG.DRAFT_KEY)) || {}; } catch (e) { return {}; }
-    if (!d.savedAt || Date.now() - d.savedAt <= DRAFT_DAYS * 86400000) return d;
-    var kept = d.paidOrderId ? { ref: d.ref, paidOrderId: d.paidOrderId, paidFee: d.paidFee, savedAt: Date.now() } : null;
-    try {
-      if (kept) localStorage.setItem(CONFIG.DRAFT_KEY, JSON.stringify(kept));
-      else localStorage.removeItem(CONFIG.DRAFT_KEY);
-    } catch (e) { /* storage unavailable */ }
-    return kept || {};
+    if (d.savedAt && Date.now() - d.savedAt > DRAFT_DAYS * 86400000) {
+      d = paymentOnly(d);
+      storeDraft(d);
+      return d || {};
+    }
+    // Drafts saved before the aid section was left out still hold it.
+    var aid = Object.keys(d.fields || {}).filter(function (name) { return AID_FIELD.test(name); });
+    if (aid.length || d.expenses) {
+      aid.forEach(function (name) { delete d.fields[name]; });
+      delete d.expenses;
+      storeDraft(d);
+    }
+    return d;
   }
   var saveTimer;
   function saveDraft() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(function () {
-      var data = { ref: ref, paidOrderId: paidOrderId, paidFee: paidFee, savedAt: Date.now(), fields: {}, education: readEducation(true), expenses: readExpenses(true) };
+      var data = { ref: ref, paidOrderId: paidOrderId, paidFee: paidFee, savedAt: Date.now(), fields: {}, education: readEducation(true) };
       $all('input[name], textarea[name], select[name]', form).forEach(function (el) {
+        if (AID_FIELD.test(el.name)) return;
         if (el.type === 'radio') { if (el.checked) data.fields[el.name] = el.value; }
         else if (el.type === 'checkbox') data.fields[el.name] = el.checked;
         else data.fields[el.name] = el.value;
       });
-      try { localStorage.setItem(CONFIG.DRAFT_KEY, JSON.stringify(data)); } catch (e) { /* storage unavailable */ }
+      storeDraft(data);
     }, 300);
   }
-  function clearDraft() { clearTimeout(saveTimer); try { localStorage.removeItem(CONFIG.DRAFT_KEY); } catch (e) { /* ignore */ } }
+  function clearDraft() { clearTimeout(saveTimer); storeDraft(null); }
   function restoreDraft(only) {
     var f = draft.fields || {};
     Object.keys(f).forEach(function (name) {
@@ -697,6 +714,8 @@
     if (!window.paypal) { loadPayPal(); return; }
 
     paySlot.innerHTML = '';
+    // True while PayPal is taking the money: an error then may come after the charge.
+    var capturing = false;
     window.paypal.Buttons({
       style: { layout: 'vertical', color: 'blue', shape: 'rect', label: 'pay', height: 48 },
       onClick: function (data, actions) {
@@ -715,7 +734,16 @@
         }).then(function (id) { paidFee = amount; return id; });
       },
       onApprove: function (data, actions) {
+        capturing = true;
         return actions.order.capture().then(function (details) {
+          capturing = false;
+          var unit = (details.purchase_units || [])[0] || {};
+          var capture = ((unit.payments || {}).captures || [])[0];
+          if (capture && (capture.status === 'DECLINED' || capture.status === 'FAILED')) {
+            paidFee = null;
+            showError('<strong>PayPal declined the payment.</strong> You haven’t been charged. Please try again, or choose a different card.');
+            return;
+          }
           paidOrderId = details.id || data.orderID;
           saveDraft();
           syncFee();
@@ -727,11 +755,16 @@
         showError('Payment cancelled. Your application hasn’t been sent; you can pay whenever you’re ready.');
       },
       onError: function (err) {
+        var unsure = capturing;
+        capturing = false;
         paidFee = null;
         console.error('PayPal error:', err);
         if (String(err && err.message || err).indexOf('DUPLICATE_INVOICE_ID') !== -1) {
           showError('<strong>This application has already been paid for.</strong> Please <a href="mailto:' + REGISTRAR + '?subject=' +
             encodeURIComponent(CONFIG.SERVICE + ' application (' + ref + ')') + '">write to the Academic Registrar</a> and quote reference ' + esc(ref) + '.');
+        } else if (unsure && !/INSTRUMENT_DECLINED/.test(String(err && err.message || err))) {
+          showError('<strong>We couldn’t confirm your payment.</strong> You may have been charged. Before you try again, look for a receipt from PayPal in your email or PayPal account. If there is one, <a href="mailto:' + REGISTRAR + '?subject=' +
+            encodeURIComponent(CONFIG.SERVICE + ' application (' + ref + ')') + '">write to the Academic Registrar</a> and quote reference ' + esc(ref) + ' instead of paying again.');
         } else {
           showError('<strong>The payment didn’t go through.</strong> You haven’t been charged. Please try again, or <a href="mailto:' + REGISTRAR + '">write to the Registrar</a> if it keeps happening.');
         }
@@ -768,7 +801,7 @@
   restoreDraft(['start']);  // start options exist only once the program is known
   syncFee();
   (draft.education && draft.education.length ? draft.education : [null]).forEach(addEduRow);
-  if (expRows) (draft.expenses && draft.expenses.length ? draft.expenses : [null]).forEach(addExpRow);
+  if (expRows) addExpRow();
   $all('.af-doc', form).forEach(setupDoc);
   syncConditions();
 
@@ -799,6 +832,10 @@
     revalidate();
   });
   form.addEventListener('submit', function (e) { e.preventDefault(); });
+  if (window.icsClearAnswers) window.icsClearAnswers(form, function () {
+    clearTimeout(saveTimer);
+    storeDraft(paymentOnly({ ref: ref, paidOrderId: paidOrderId, paidFee: paidFee }));
+  });
 
   // Load PayPal only when the applicant gets near the form.
   if (!CONFIG.SCRIPT_URL || paidOrderId || !('IntersectionObserver' in window)) {
@@ -813,6 +850,6 @@
   // A payment from an earlier visit that never reached us: offer to send it.
   if (paidOrderId && CONFIG.SCRIPT_URL) {
     showError('<strong>Your fee was paid on an earlier visit</strong> (PayPal order ' + esc(paidOrderId) + '), but the application wasn’t sent. ' +
-      'Check your answers, add any documents again, and press <em>Send application</em>.');
+      'Check your answers, add any documents again' + (aidPart && !aidPart.hidden ? ', fill in the financial aid section again' : '') + ', and press <em>Send application</em>.');
   }
 })();
